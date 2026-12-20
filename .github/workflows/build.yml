@@ -1,0 +1,54 @@
+name: Build M5StickC3 Firmware
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Build firmware
+        run: pio run -e m5stick-c3
+
+      - name: Merge full image with Python
+        run: |
+          mkdir -p artifacts
+          cp .pio/build/m5stick-c3/firmware.bin artifacts/firmware.bin
+          cp .pio/build/m5stick-c3/bootloader.bin artifacts/bootloader.bin
+          cp .pio/build/m5stick-c3/partitions.bin artifacts/partitions.bin
+          BOOT_APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
+          cp "$BOOT_APP0" artifacts/boot_app0.bin
+          python3 - << 'EOF'
+          import os
+          parts = [
+              (0x0, "artifacts/bootloader.bin"),
+              (0x8000, "artifacts/partitions.bin"),
+              (0xe000, "artifacts/boot_app0.bin"),
+              (0x10000, "artifacts/firmware.bin"),
+          ]
+          size = max(addr + os.path.getsize(p) for addr, p in parts)
+          buf = bytearray([0xFF] * size)
+          for addr, p in parts:
+              data = open(p, "rb").read()
+              buf[addr:addr+len(data)] = data
+          out = "artifacts/firmware_merged.bin"
+          open(out, "wb").write(buf)
+          actual = os.path.getsize(out)
+          print(f"MERGED SIZE: {actual} bytes")
+          assert actual > 340000, f"Merged bin too small: {actual}"
+          EOF
+
+      - name: Upload all firmware files
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-all
+          path: artifacts/*
